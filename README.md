@@ -6,6 +6,10 @@
 
 极播 TV 版是 [极播](https://github.com/xiyanwanjiaa/jibo-player) 的独立 TV 产品线，版本与更新记录自成一套。**无广告、无内购、无账号、不上传任何数据。** 本地文件与家里 NAS（SMB / WebDAV）直连，有视频源就能看。
 
+![极播 TV 版主页](docs/img/jibo-tv-home.png)
+
+![极播 TV 版媒体源](docs/img/jibo-tv-sources.png)
+
 ## 核心能力
 
 1. **横屏遥控** — 全程横屏，侧边导航带文字标签，方向键遍历、确认键触发、返回逐层关；播放页菜单、选集、音轨、字幕、进度快进退全遥控可达。
