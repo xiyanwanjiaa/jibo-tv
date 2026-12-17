@@ -5,7 +5,7 @@ import android.media.MediaCodec
 import android.net.Uri
 
 object Prefs {
-    /** TV 版运行时标志（:tv 模块，独立产品线）：CinemaApp 按包名
+    /** TV 版运行时标志（:tv 模块，私有自用）：CinemaApp 按包名
      * 置位（com.haodaer.cinema.tv），TvMainActivity 再置一次。
      * 只活在进程内、不落盘；手机版恒 false，行为零变化。
      * TV 口径（2026-12-09 用户定）：宽屏布局强制开（见
@@ -285,7 +285,9 @@ object Prefs {
 
     /** Auto-enter picture-in-picture on Home press while playing (v0.9, default off). */
     fun pipEnabled(context: Context): Boolean =
-        SecurePrefs.get(context).getBoolean(KEY_PIP, false)
+        // D13: TV has no PiP surface; the gate lives at the read
+        // layer so an imported phone backup cannot arm it.
+        !isTv && SecurePrefs.get(context).getBoolean(KEY_PIP, false)
 
     fun setPipEnabled(context: Context, value: Boolean) {
         SecurePrefs.get(context).edit()
@@ -456,7 +458,9 @@ object Prefs {
      * rooted). Default ON; the su prompt itself only ever appears on
      * first HUD/info use — never at launch. */
     fun rootPerfEnabled(context: Context): Boolean =
-        SecurePrefs.get(context).getBoolean("root_perf", true)
+        // D13: no root probing on TV (su prompt is not remote-
+        // operable); imported root_perf=true stays inert.
+        !isTv && SecurePrefs.get(context).getBoolean("root_perf", true)
 
     fun setRootPerfEnabled(context: Context, on: Boolean) {
         SecurePrefs.get(context).edit()
@@ -478,7 +482,7 @@ object Prefs {
      * Home / app switch while playing. Default ON. The manual PiP
      * chip and the master 画中画 switch are unaffected. */
     fun autoPipEnabled(context: Context): Boolean =
-        SecurePrefs.get(context).getBoolean("auto_pip", true)
+        !isTv && SecurePrefs.get(context).getBoolean("auto_pip", true)
 
     fun setAutoPipEnabled(context: Context, on: Boolean) {
         SecurePrefs.get(context).edit()
@@ -780,7 +784,11 @@ object Prefs {
      * fallback when the v2 surface is missing. Still the one user-
      * approved exception to the root read-only rule. */
     fun gpuBoost(context: Context): Boolean =
-        SecurePrefs.get(context)
+        // D13: GPU scheduling is phone-only; on TV the stored value
+        // (e.g. from a phone backup) must never engage su writes
+        // with no UI to turn it off. Same read-layer gate as
+        // mpvSuperRes.
+        !isTv && SecurePrefs.get(context)
             .getBoolean(KEY_GPU_BOOST, false)
 
     fun setGpuBoost(context: Context, on: Boolean) {
@@ -813,7 +821,7 @@ object Prefs {
      * Same user-approved write-domain amendment as gpuBoost,
      * extended to the GPU-frequency knobs of gpufreq/GED. */
     fun gpuMax(context: Context): Boolean =
-        SecurePrefs.get(context)
+        !isTv && SecurePrefs.get(context)
             .getBoolean(KEY_GPU_MAX, false)
 
     fun setGpuMax(context: Context, on: Boolean) {

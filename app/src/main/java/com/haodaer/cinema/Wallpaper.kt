@@ -66,12 +66,19 @@ object Wallpaper {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                // Not a decodable bitmap stream (rare picker edge) —
-                // fall back to a verbatim byte copy; Coil will still
-                // render anything image-like from it.
+                // Bug-hunt F21: the verbatim-copy fallback is capped
+                // and magic-checked — picking a huge file or a
+                // non-image must not fill filesDir or replace the
+                // wallpaper with garbage.
                 resolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(tmp).use { out -> input.copyTo(out) }
+                    FileOutputStream(tmp).use { out ->
+                        IoCaps.copyCapped(input, out, 32L * 1024 * 1024)
+                    }
                 } ?: return false
+                if (!IoCaps.fileHasImageMagic(tmp)) {
+                    tmp.delete()
+                    return false
+                }
             } else {
                 var sample = 1
                 while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
@@ -113,8 +120,19 @@ object Wallpaper {
                 tmp.delete()
                 return false
             }
-            if (target.exists()) target.delete()
-            tmp.renameTo(target)
+            // F21: only drop the old wallpaper once the new one is
+            // known-good, and check the rename result.
+            val bak = File(context.filesDir, "$FILE_NAME.bak")
+            if (target.exists()) {
+                try { target.copyTo(bak, overwrite = true) } catch (_: Exception) {}
+                target.delete()
+            }
+            if (!tmp.renameTo(target)) {
+                try { if (bak.exists()) bak.copyTo(target, overwrite = true) } catch (_: Exception) {}
+                tmp.delete()
+                return false
+            }
+            try { bak.delete() } catch (_: Exception) {}
             true
         } catch (_: Exception) {
             try { tmp.delete() } catch (_: Exception) {}
@@ -155,14 +173,19 @@ object Wallpaper {
         return try {
             val tmp = File(target.parentFile, target.name + ".tmp")
             context.assets.open(asset).use { input ->
-                FileOutputStream(tmp).use { out -> input.copyTo(out) }
+                FileOutputStream(tmp).use { out ->
+                    IoCaps.copyCapped(input, out, 32L * 1024 * 1024)
+                }
             }
-            if (tmp.length() == 0L) {
+            if (tmp.length() == 0L || !IoCaps.fileHasImageMagic(tmp)) {
                 tmp.delete()
                 return null
             }
             if (target.exists()) target.delete()
-            tmp.renameTo(target)
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                return null
+            }
             target.takeIf { it.exists() && it.length() > 0 }
         } catch (_: Exception) {
             null

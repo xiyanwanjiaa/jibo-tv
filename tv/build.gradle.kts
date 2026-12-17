@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.kapt")
 }
 
-// 极播 TV 版。2026-12-16 用户定：
+// 极播 TV 版（私有自用，不公开发布）。2026-12-16 用户定：
 // TV 版是新版本、独立产品线，与手机版不同步代码/文案/版本；
 // 共享文件里的 TV 改动须 isTv 门控并标注 TV 专属，不回同步手机版。架构：与手机版共用同一份
 // 源码——:tv 通过 sourceSets 直接引用 ../app/src/main 的
@@ -47,8 +47,8 @@ android {
         applicationId = "com.haodaer.cinema.tv"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.1.7-tv"
+        versionCode = 9
+        versionName = "0.1.8-tv"
         ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {

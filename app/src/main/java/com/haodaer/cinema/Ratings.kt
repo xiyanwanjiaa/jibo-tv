@@ -161,9 +161,13 @@ fun RatingsScreen(
     val entries = remember(items, ratings, favorites, progressAll) {
         ratedEntries(items, ratings, favorites, progressAll)
     }
-    val haoCount = entries.count { it.stars == 5 }
-    val groups = listOf(4, 3, 2, 1).map { s -> s to entries.filter { it.stars == s } }
-        .filter { it.second.isNotEmpty() }
+    // Bug-hunt E1: derived groupings ride the same remember as
+    // entries instead of re-filtering on every recomposition.
+    val haoCount = remember(entries) { entries.count { it.stars == 5 } }
+    val groups = remember(entries) {
+        listOf(4, 3, 2, 1).map { s -> s to entries.filter { it.stars == s } }
+            .filter { it.second.isNotEmpty() }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = pageSidePadding())) {
         Spacer(Modifier.height(20.dp))
         Text(
@@ -230,7 +234,7 @@ fun RatingsScreen(
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         GroupHeader(stars, group.size)
                     }
-                    items(group, key = { it.playItem.uri }) { entry ->
+                    items(group, key = { it.playItem.sourceId + "|" + it.playItem.uri }) { entry ->
                         RatedCell(entry, sources, watchedOv, progressAll, onOpenDetail, onPlay)
                     }
                 }
@@ -300,7 +304,7 @@ fun HaoScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(entries, key = { it.playItem.uri }) { entry ->
+                items(entries, key = { it.playItem.sourceId + "|" + it.playItem.uri }) { entry ->
                     RatedCell(entry, sources, watchedOv, progressAll, onOpenDetail, onPlay)
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(8.dp)) }

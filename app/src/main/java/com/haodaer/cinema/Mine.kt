@@ -15,9 +15,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.graphics.compositeOver
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -1101,13 +1105,22 @@ private fun MineBackupSection() {
     )
     Spacer(Modifier.height(10.dp))
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
+    // Bug-hunt E8: export busy guard. Backup.stageArchive writes one
+    // fixed staging file, so a double-tap ran two exports over the
+    // same file and each finally deleted it under the other. Every
+    // export entry (folder / SAF picker / 另存） shares this flag;
+    // it is set before the picker even opens and cleared on cancel.
+    var exportBusy by remember { mutableStateOf(false) }
     // v0.15.7: dedicated-folder restore picker (null = closed).
     var folderBackups by remember { mutableStateOf<List<Backup.FolderBackup>?>(null) }
     // v0.15.7: one-tap export into 下载/极播备份 — same staged
     // build + read-back verification as the SAF route, only
     // the destination differs (a MediaStore entry).
     val exportToFolder: () -> Unit = {
+        if (!exportBusy) {
+        exportBusy = true
         scope.launch {
+          try {
             val msg = withContext(Dispatchers.IO) {
                 var entryUri: Uri? = null
                 try {
@@ -1151,13 +1164,20 @@ private fun MineBackupSection() {
                 }
             }
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+          } finally {
+            exportBusy = false
+          }
+        }
         }
     }
     val backupExporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
-        if (uri != null) {
+        if (uri == null) {
+            exportBusy = false
+        } else {
             scope.launch {
+              try {
                 val msg = withContext(Dispatchers.IO) {
                     try {
                         // v0.15.4: stage the archive as a plain
@@ -1200,7 +1220,23 @@ private fun MineBackupSection() {
                     }
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+              } finally {
+                exportBusy = false
+              }
             }
+        }
+    }
+    // Launching the SAF picker can throw on TV boxes without
+    // DocumentsUI; never leave the busy flag latched behind it.
+    fun launchSafExport() {
+        if (exportBusy) return
+        exportBusy = true
+        try {
+            backupExporter.launch(Backup.defaultFileName())
+        } catch (e: Exception) {
+            exportBusy = false
+            Toast.makeText(context, "这台设备没有文件选择器，备份已改存到「下载/${Backup.FOLDER_NAME}」", Toast.LENGTH_LONG).show()
+            exportToFolder()
         }
     }
     val backupImporter = rememberLauncherForActivityResult(
@@ -1210,11 +1246,12 @@ private fun MineBackupSection() {
         Button(
             onClick = {
                 if (Backup.folderSupported()) exportToFolder()
-                else backupExporter.launch(Backup.defaultFileName())
+                else launchSafExport()
             },
+            enabled = !exportBusy,
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
             modifier = Modifier.weight(1f)
-        ) { Text("导出备份", fontSize = 15.sp) }
+        ) { Text(if (exportBusy) "导出中…" else "导出备份", fontSize = 15.sp) }
         Spacer(Modifier.width(10.dp))
         Button(
             onClick = {
@@ -1235,7 +1272,7 @@ private fun MineBackupSection() {
     }
     if (Backup.folderSupported()) {
         Row {
-            TextButton(onClick = { backupExporter.launch(Backup.defaultFileName()) }) {
+            TextButton(onClick = { launchSafExport() }, enabled = !exportBusy) {
                 Text("另存到其他位置", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton(onClick = { backupImporter.launch(arrayOf("application/zip", "application/octet-stream")) }) {
@@ -1660,12 +1697,73 @@ fun MineScreen(
     }
     // v0.15.18: device-source permission state. Granting it kicks
     // a rescan so the index appears without leaving the page.
-    var devicePerm by remember { mutableStateOf(Scanner.devicePermissionGranted(context)) }
+    // Bug-hunt F19: Android 14 partial access
+    // (READ_MEDIA_VISUAL_USER_SELECTED, API 34) counts as granted
+    // here — the user picked "仅选定照片/视频" and the old code kept
+    // saying 未授权 with an empty scan and no explanation. (The
+    // manifest declaration + Scanner.scanDevice gate live in
+    // AndroidManifest/Data.kt, outside this pass.)
+    fun partialMediaGranted(): Boolean =
+        Build.VERSION.SDK_INT >= 34 &&
+            context.checkSelfPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED") ==
+                PackageManager.PERMISSION_GRANTED
+    fun devicePermNow(): Boolean = Scanner.devicePermissionGranted(context) || partialMediaGranted()
+    var devicePerm by remember { mutableStateOf(devicePermNow()) }
+    // Permanent denial ("不再询问" / second denial): the system
+    // auto-denies every further request with no UI, so 「去授权」
+    // looked dead. Detect it in the result callback — denied AND
+    // no rationale should be shown — and guide to system settings.
+    var showPermSettingsGuide by remember { mutableStateOf(false) }
     val devicePermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        devicePerm = granted
-        if (granted) onRescan()
+        devicePerm = granted || partialMediaGranted()
+        if (devicePerm) {
+            if (!granted) Toast.makeText(
+                context, "已按「仅选定内容」授权，只索引你选中的视频", Toast.LENGTH_LONG
+            ).show()
+            onRescan()
+        } else {
+            val act = context as? Activity
+            val rationale = act?.shouldShowRequestPermissionRationale(
+                Scanner.deviceVideoPermission()
+            ) ?: true
+            if (!rationale) showPermSettingsGuide = true
+            else Toast.makeText(
+                context, "没有视频读取权限，本机视频暂时索引不了", Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+    // Switch flipped ON while ungranted asks right away (entry into
+    // the page does not — only the off->on transition).
+    var prevDeviceEnabled by remember { mutableStateOf(deviceEnabled) }
+    LaunchedEffect(deviceEnabled) {
+        val was = prevDeviceEnabled
+        prevDeviceEnabled = deviceEnabled
+        if (!was && deviceEnabled && !devicePermNow()) {
+            devicePermLauncher.launch(Scanner.deviceVideoPermission())
+        }
+    }
+    // Bug-hunt F18 (delete half): removing a LOCAL source releases
+    // its persisted SAF grant, or the system's per-app grant quota
+    // fills up over add/delete cycles and new folders stop sticking.
+    // Skipped while another remaining source points at the same tree.
+    fun deleteSourceReleasingGrant(s: MediaSource) {
+        if (s.type == SourceType.LOCAL && s.id != "test-folder" &&
+            sources.none { it.id != s.id && it.root == s.root }
+        ) {
+            try {
+                val uri = Uri.parse(s.root)
+                if (context.contentResolver.persistedUriPermissions.any { it.uri == uri }) {
+                    context.contentResolver.releasePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            } catch (_: Exception) {
+                // Grant already gone / not persistable: deletion proceeds.
+            }
+        }
+        onDelete(s)
     }
     // v0.10: ASSRT subtitle token + power-record history state.
     var assrtToken by remember { mutableStateOf(Prefs.assrtToken(context)) }
@@ -1703,7 +1801,7 @@ fun MineScreen(
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 powerRecords = PowerRecords.loadAll(context)
                 hiddenPaths = HiddenPaths.all(context)
-                devicePerm = Scanner.devicePermissionGranted(context)
+                devicePerm = devicePermNow()
             }
         }
         hostActivity?.lifecycle?.addObserver(observer)
@@ -1831,7 +1929,10 @@ fun MineScreen(
                     // its delete is a labeled button, and the shell
                     // wipes the folder itself along with the source
                     // entry (real sources never touch user files).
-                    TextButton(onClick = { onDelete(s) }) {
+                    // S1/D1: it goes through the same confirmation
+                    // dialog as every other source — no one-tap
+                    // recursive delete.
+                    TextButton(onClick = { pendingDeleteSource = s }) {
                         Text("删除测试文件夹", color = MaterialTheme.colorScheme.error, fontSize = 14.sp, maxLines = 1, softWrap = false)
                     }
                 } else {
@@ -2323,17 +2424,83 @@ fun MineScreen(
             title = { Text("删除媒体源？", color = MaterialTheme.colorScheme.onSurface) },
             text = {
                 Text(
-                    "删除「${s.name}」：该源的手动添加条目与隐藏记录会一并移除，不可恢复；源文件本身不会被删除。",
+                    when {
+                        s.id == "test-folder" &&
+                            Sources.isSafeTestFolder(context, s) ->
+                            "删除「${s.name}」：测试文件夹里的文件（包括你放进去的视频）" +
+                                "会一并删除，不可恢复。"
+                        s.id == "test-folder" ->
+                            // Forged/foreign test-folder entry: only
+                            // the entry goes, files are not touched.
+                            "删除「${s.name}」：只移除这个源条目，" +
+                                "它指向的文件夹不会被删除。"
+                        else ->
+                            "删除「${s.name}」：该源的手动添加条目与隐藏记录会一并移除，" +
+                                "不可恢复；源文件本身不会被删除。"
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             confirmButton = {
-                TextButton(onClick = { pendingDeleteSource = null; onDelete(s) }) {
+                TextButton(onClick = {
+                    pendingDeleteSource = null
+                    // S1/D1 defense in depth: an unsafe test-folder
+                    // root is swapped for a nonexistent path inside
+                    // the app-owned scratch dir before the shell
+                    // sees it, so its recursive delete can only
+                    // ever land on the real jibo-test folder.
+                    val target = if (
+                        s.id == "test-folder" &&
+                        !Sources.isSafeTestFolder(context, s)
+                    ) {
+                        s.copy(
+                            root = java.io.File(
+                                Sources.expectedTestFolder(context),
+                                ".jibo-delete-guard-nonexistent"
+                            ).absolutePath
+                        )
+                    } else s
+                    deleteSourceReleasingGrant(target)
+                }) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteSource = null }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showPermSettingsGuide) {
+        AlertDialog(
+            onDismissRequest = { showPermSettingsGuide = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("权限已被系统拦截", color = MaterialTheme.colorScheme.onSurface) },
+            text = {
+                Text(
+                    "视频读取权限之前被拒绝过，系统不再弹授权框了。到系统设置里把「极播」的照片和视频权限打开，回来就能索引本机视频。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showPermSettingsGuide = false
+                    try {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null)
+                            )
+                        )
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "打不开系统设置，请手动到设置里给极播开权限", Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("去系统设置", color = MaterialTheme.colorScheme.primary) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermSettingsGuide = false }) {
+                    Text("先不用", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         )
     }

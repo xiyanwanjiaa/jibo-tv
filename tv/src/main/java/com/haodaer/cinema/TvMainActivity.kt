@@ -24,7 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.sp
 
 /**
- * 极播 TV 版入口。与手机版 MainActivity 共用同一套
+ * 极播 TV 版入口（私有自用）。与手机版 MainActivity 共用同一套
  * 主 UI（CinemaRoot 货架/详情/设置），差异只在壳：
  * - 横屏锁定（manifest + 这里双保险，遥控器没有竖屏）；
  * - Prefs.isTv 置位 → 平板宽屏布局强制开、超分恒关且入口隐藏、
@@ -59,13 +59,16 @@ class TvMainActivity : ComponentActivity() {
                         containerColor = MaterialTheme.colorScheme.surface,
                         title = { Text("上次打开时崩溃了", color = MaterialTheme.colorScheme.onSurface) },
                         text = {
-                            Column(Modifier.verticalScroll(rememberScrollState())) {
-                                Text(
-                                    report,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 10.sp
-                                )
-                            }
+                            // Bug-hunt TV E9: a full stack trace is
+                            // unreadable/unactionable on a TV; the
+                            // detail stays in the diagnostic log.
+                            Text(
+                                "上次运行异常退出，详细记录已写入诊断日志" +
+                                    "（我的 → 诊断日志，可导出）。" +
+                                    "如果反复出现，请导出日志反馈。",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp
+                            )
                         },
                         confirmButton = {
                             TextButton(onClick = { crashReport = null; CrashLog.clear(this@TvMainActivity) }) {
